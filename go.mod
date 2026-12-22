@@ -1,6 +1,6 @@
 module github.com/chorankates/mdnsb
 
-go 1.25.0
+go 1.27.0
 
 require (
 	github.com/gdamore/tcell/v2 v2.13.10
