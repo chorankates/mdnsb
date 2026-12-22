@@ -20,7 +20,7 @@ import (
 
 func main() {
 	var (
-		group  = flag.String("g", "address", "initial grouping: "+strings.Join(tree.GroupNames(), ", "))
+		group  = flag.String("g", "host", "initial grouping: "+strings.Join(tree.GroupNames(), ", "))
 		ifaces = flag.String("i", "", "comma-separated interfaces to browse (default: all)")
 		only4  = flag.Bool("4", false, "use IPv4 transport only")
 		only6  = flag.Bool("6", false, "use IPv6 transport only")

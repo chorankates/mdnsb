@@ -24,7 +24,14 @@ regroup on the fly.
 go install github.com/chorankates/mdnsb@latest
 ```
 
-or from a checkout: `go build -o mdnsb .`
+or from a checkout:
+
+```
+make build                         # build ./mdnsb
+make run                           # build and start the TUI (ARGS="-g type" to pass flags)
+make json                          # browse for 5s, write services.json
+make json JSON=out.json WAIT=10s   # choose the file and browse time
+```
 
 Works on macOS and Linux. It speaks mDNS itself in pure Go, so it needs
 neither `dns-sd` nor Avahi, and it shares port 5353 happily with either.
@@ -32,7 +39,7 @@ neither `dns-sd` nor Avahi, and it shares port 5353 happily with either.
 ## Usage
 
 ```
-mdnsb                 # TUI, grouped by address
+mdnsb                 # TUI, grouped by host
 mdnsb -g type         # start grouped by service type
 mdnsb -i en0          # only browse on en0
 mdnsb -list -wait 5s  # no TUI: browse for 5s, print, exit
