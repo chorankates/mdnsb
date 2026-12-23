@@ -98,7 +98,11 @@ func dump(svcs []mdns.Service, by tree.GroupBy, asJSON bool) error {
 			for i, a := range s.Addrs {
 				addrs[i] = a.String()
 			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\n", s.Instance, s.Type, host, port, strings.Join(addrs, ","))
+			gone := ""
+			if s.Gone {
+				gone = "\t(gone)"
+			}
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s%s\n", s.Instance, s.Type, host, port, strings.Join(addrs, ","), gone)
 		}
 	}
 	return w.Flush()

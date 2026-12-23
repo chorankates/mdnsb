@@ -26,6 +26,7 @@ type Service struct {
 	TXT       []string      `json:"txt"`
 	Ifaces    []string      `json:"interfaces"`
 	Resolved  bool          `json:"resolved"` // an SRV record has been seen
+	Gone      bool          `json:"gone"`     // said goodbye; kept for reference
 	FirstSeen time.Time     `json:"first_seen"`
 	LastSeen  time.Time     `json:"last_seen"`
 	TTL       time.Duration `json:"ttl"`
@@ -57,9 +58,19 @@ func (s Service) Proto() string {
 type lifetime struct {
 	seen time.Time
 	ttl  time.Duration
+	gone bool // withdrawn by a goodbye (TTL 0); seen and ttl keep their last values
 }
 
 func (l lifetime) expired(now time.Time) bool { return now.After(l.seen.Add(l.ttl)) }
+
+// goodbye marks the record as withdrawn and reports whether that is news.
+func (l *lifetime) goodbye(now time.Time) bool {
+	if l.gone {
+		return false
+	}
+	l.gone, l.seen = true, now
+	return true
+}
 
 // stale reports whether the record has used up 80% of its TTL and should be
 // re-queried before it expires.
@@ -152,10 +163,11 @@ func (c *cache) record(r record, iface string, now time.Time) bool {
 			return false
 		}
 		tkey := strings.ToLower(joinName(r.target))
+		// A goodbye does not remove the instance: it stays, marked as gone,
+		// until it is announced again.
 		if goodbye {
-			if _, ok := c.ptrs[tkey]; ok {
-				delete(c.ptrs, tkey)
-				return true
+			if e := c.ptrs[tkey]; e != nil {
+				return e.goodbye(now)
 			}
 			return false
 		}
@@ -165,6 +177,8 @@ func (c *cache) record(r record, iface string, now time.Time) bool {
 			e = &ptrEntry{instance: r.target[0], typ: name, first: now, ifaces: map[string]struct{}{}}
 			c.ptrs[tkey] = e
 			changed = true
+		} else if e.gone {
+			changed = true // it came back
 		}
 		e.lifetime = life
 		if _, ok := e.ifaces[iface]; !ok && iface != "" {
@@ -175,24 +189,26 @@ func (c *cache) record(r record, iface string, now time.Time) bool {
 
 	case typeSRV:
 		if goodbye {
-			_, ok := c.srvs[key]
-			delete(c.srvs, key)
-			return ok
+			if e := c.srvs[key]; e != nil {
+				return e.goodbye(now)
+			}
+			return false
 		}
 		host := joinName(r.target)
 		old := c.srvs[key]
 		c.srvs[key] = &srvEntry{lifetime: life, host: host, port: r.port}
-		return old == nil || old.port != r.port || !strings.EqualFold(old.host, host)
+		return old == nil || old.gone || old.port != r.port || !strings.EqualFold(old.host, host)
 
 	case typeTXT:
 		if goodbye {
-			_, ok := c.txts[key]
-			delete(c.txts, key)
-			return ok
+			if e := c.txts[key]; e != nil {
+				return e.goodbye(now)
+			}
+			return false
 		}
 		old := c.txts[key]
 		c.txts[key] = &txtEntry{lifetime: life, txt: r.txt}
-		return old == nil || strings.Join(old.txt, "\x00") != strings.Join(r.txt, "\x00")
+		return old == nil || old.gone || strings.Join(old.txt, "\x00") != strings.Join(r.txt, "\x00")
 
 	case typeA, typeAAAA:
 		a := r.addr
@@ -220,45 +236,62 @@ func (c *cache) addType(name string) bool {
 
 func (c *cache) addAddr(host string, a netip.Addr, life lifetime, goodbye bool) bool {
 	m := c.addrs[host]
-	_, had := m[a]
+	old, had := m[a]
 	if goodbye {
-		delete(m, a)
-		return had
+		if !had {
+			return false
+		}
+		changed := old.goodbye(life.seen)
+		m[a] = old
+		return changed
 	}
 	if m == nil {
 		m = map[netip.Addr]lifetime{}
 		c.addrs[host] = m
 	}
 	m[a] = life
-	return !had
+	return !had || old.gone
 }
 
 // prune drops expired records and reports whether any were removed.
+//
+// Instances that said goodbye are kept, along with the records that describe
+// them, so that they can still be shown. Everything else that was withdrawn
+// or has outlived its TTL goes.
 func (c *cache) prune(now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	removed := false
+	keep := map[string]bool{} // hosts of instances that said goodbye
 	for k, e := range c.ptrs {
-		if e.expired(now) {
+		if e.gone {
+			if srv := c.srvs[k]; srv != nil {
+				keep[strings.ToLower(srv.host)] = true
+			}
+		} else if e.expired(now) {
 			delete(c.ptrs, k)
 			removed = true
 		}
 	}
+	held := func(k string) bool { p := c.ptrs[k]; return p != nil && p.gone }
 	for k, e := range c.srvs {
-		if e.expired(now) {
+		if !held(k) && (e.gone || e.expired(now)) {
 			delete(c.srvs, k)
 			removed = true
 		}
 	}
 	for k, e := range c.txts {
-		if e.expired(now) {
+		if !held(k) && (e.gone || e.expired(now)) {
 			delete(c.txts, k)
 			removed = true
 		}
 	}
 	for h, m := range c.addrs {
+		if keep[h] {
+			continue
+		}
 		for a, l := range m {
-			if l.expired(now) {
+			if l.gone || l.expired(now) {
 				delete(m, a)
 				removed = true
 			}
@@ -284,21 +317,25 @@ func (c *cache) services() []Service {
 			FirstSeen: p.first,
 			LastSeen:  p.seen,
 			TTL:       p.ttl,
+			Gone:      p.gone,
 		}
 		for i := range p.ifaces {
 			s.Ifaces = append(s.Ifaces, i)
 		}
 		sort.Strings(s.Ifaces)
-		if srv := c.srvs[key]; srv != nil {
+		// Withdrawn records only count towards an instance that is itself gone.
+		if srv := c.srvs[key]; srv != nil && (p.gone || !srv.gone) {
 			s.Resolved = true
 			s.Host = strings.TrimSuffix(srv.host, ".")
 			s.Port = srv.port
-			for a := range c.addrs[strings.ToLower(srv.host)] {
-				s.Addrs = append(s.Addrs, a)
+			for a, l := range c.addrs[strings.ToLower(srv.host)] {
+				if p.gone || !l.gone {
+					s.Addrs = append(s.Addrs, a)
+				}
 			}
 			sort.Slice(s.Addrs, func(i, j int) bool { return AddrLess(s.Addrs[i], s.Addrs[j]) })
 		}
-		if txt := c.txts[key]; txt != nil {
+		if txt := c.txts[key]; txt != nil && (p.gone || !txt.gone) {
 			s.TXT = txt.txt
 		}
 		out = append(out, s)
@@ -343,12 +380,18 @@ func (c *cache) questions(now time.Time) []question {
 	}
 	hosts := map[string]string{}
 	for key, p := range c.ptrs {
+		if p.gone {
+			continue // the browse queries will notice if it comes back
+		}
 		labels := append([]string{p.instance}, splitName(p.typ)...)
 		srv := c.srvs[key]
+		if srv != nil && srv.gone {
+			srv = nil
+		}
 		if srv == nil || srv.stale(now) {
 			qs = append(qs, question{labels: labels, qtype: typeSRV})
 		}
-		if txt := c.txts[key]; txt == nil || txt.stale(now) {
+		if txt := c.txts[key]; txt == nil || txt.gone || txt.stale(now) {
 			qs = append(qs, question{labels: labels, qtype: typeTXT})
 		}
 		if srv != nil {
@@ -356,12 +399,17 @@ func (c *cache) questions(now time.Time) []question {
 		}
 	}
 	for key, host := range hosts {
-		need := len(c.addrs[key]) == 0
+		need, live := false, 0
 		for _, l := range c.addrs[key] {
+			if l.gone {
+				continue
+			}
+			live++
 			if l.stale(now) {
 				need = true
 			}
 		}
+		need = need || live == 0
 		if need {
 			qs = append(qs,
 				question{labels: splitName(host), qtype: typeA},

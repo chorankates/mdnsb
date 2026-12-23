@@ -2,6 +2,7 @@ package mdns
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 )
@@ -99,14 +100,49 @@ func TestGoodbyeAndExpiry(t *testing.T) {
 	if !c.handle(response("_http._tcp.local.", "a", "a.local.", 80, 0), "en0", now) {
 		t.Fatal("goodbye should report a change")
 	}
-	if svcs := c.services(); len(svcs) != 1 || svcs[0].Instance != "b" {
+	if c.handle(response("_http._tcp.local.", "a", "a.local.", 80, 0), "en0", now) {
+		t.Error("repeated goodbye reported a change")
+	}
+	// The instance stays, marked as gone, with everything known about it.
+	gone := func() Service {
+		t.Helper()
+		for _, s := range c.services() {
+			if s.Instance == "a" {
+				return s
+			}
+		}
+		t.Fatal("instance was removed by its goodbye")
+		return Service{}
+	}
+	if s := gone(); !s.Gone || s.Host != "a.local" || s.Port != 80 || len(s.Addrs) != 2 || len(s.TXT) != 2 {
+		t.Fatalf("after goodbye: %+v", s)
+	}
+	if svcs := c.services(); len(svcs) != 2 || svcs[1].Gone {
 		t.Fatalf("after goodbye: %+v", svcs)
+	}
+	// Nothing is asked about an instance that has gone.
+	for _, q := range c.questions(now) {
+		if q.qtype != typePTR && strings.EqualFold(q.labels[0], "a") {
+			t.Errorf("still querying %v", q.labels)
+		}
 	}
 	if c.prune(now.Add(119 * time.Second)) {
 		t.Error("pruned before the TTL ran out")
 	}
-	if !c.prune(now.Add(121*time.Second)) || len(c.services()) != 0 {
+	// Only the instance that left without a goodbye expires.
+	if !c.prune(now.Add(121*time.Second)) || len(c.services()) != 1 {
 		t.Error("record survived past its TTL")
+	}
+	if s := gone(); !s.Gone || s.Host != "a.local" || len(s.Addrs) != 2 || len(s.TXT) != 2 {
+		t.Fatalf("after expiry: %+v", s)
+	}
+	// Announcing it again brings it back.
+	later := now.Add(200 * time.Second)
+	if !c.handle(response("_http._tcp.local.", "a", "a.local.", 80, 120), "en0", later) {
+		t.Error("return after goodbye should report a change")
+	}
+	if s := gone(); s.Gone || len(s.Addrs) != 2 || !s.FirstSeen.Equal(now) {
+		t.Fatalf("after return: %+v", s)
 	}
 }
 

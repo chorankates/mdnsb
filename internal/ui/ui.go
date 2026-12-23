@@ -63,6 +63,7 @@ var (
 	stBar     = tcell.StyleDefault.Reverse(true)
 	stAccent  = tcell.StyleDefault.Foreground(tcell.ColorTeal)
 	stTitle   = tcell.StyleDefault.Foreground(tcell.ColorTeal).Bold(true)
+	stGone    = tcell.StyleDefault.Foreground(tcell.ColorGray) // said goodbye
 )
 
 // Run shows the UI until the user quits or ctx is cancelled.
@@ -502,9 +503,14 @@ func (a *app) drawTree() {
 		y := i + 1
 		selected := a.top+i == a.sel
 		base, dim := stDefault, stDim
+		// Services that said goodbye are grayed out, as is a group once
+		// everything in it has gone.
+		if (r.svc != nil && r.svc.Gone) || (r.svc == nil && allGone(r.group)) {
+			base, dim = stGone, stGone
+		}
 		if selected {
-			base, dim = stSel, stSel
-			a.fill(0, y, a.treeW, stSel)
+			base, dim = base.Reverse(true), base.Reverse(true)
+			a.fill(0, y, a.treeW, base)
 		}
 		if r.svc == nil {
 			marker := "▸ "
@@ -527,6 +533,15 @@ func (a *app) drawTree() {
 			a.put(x+2, y, a.treeW, clean(hint), dim)
 		}
 	}
+}
+
+func allGone(g *tree.Group) bool {
+	for _, s := range g.Services {
+		if !s.Gone {
+			return false
+		}
+	}
+	return true
 }
 
 // line is one row of the details pane.
@@ -599,6 +614,9 @@ func serviceLines(s mdns.Service, fam tree.Family) []line {
 		{label: clean(s.Instance), style: stTitle},
 		{label: s.Type + " · " + s.Domain, style: stAccent},
 		{},
+	}
+	if s.Gone {
+		ls = append(ls, line{"Status", "gone (said goodbye " + ago(now.Sub(s.LastSeen)) + ")", stGone})
 	}
 	if s.Resolved {
 		ls = append(ls,
@@ -693,7 +711,11 @@ func (a *app) groupLines(g *tree.Group) []line {
 		if s.Resolved {
 			v += fmt.Sprintf(" :%d", s.Port)
 		}
-		ls = append(ls, line{clean(s.Instance), v, stDefault})
+		st := stDefault
+		if s.Gone {
+			st = stGone
+		}
+		ls = append(ls, line{clean(s.Instance), v, st})
 	}
 	return ls
 }

@@ -81,10 +81,12 @@ wheel to scroll either pane.
 
 ## Notes
 
-- Services that leave politely (an mDNS "goodbye") disappear immediately.
+- Services that leave politely (an mDNS "goodbye") stay in the tree, shown
+  in gray with their last known details, and turn back to normal if they
+  are announced again. In `-json` output they have `"gone": true`.
   Ones that just vanish linger until their record TTL runs out, which for
-  most devices is 75 minutes; "Last seen" in the details pane shows how
-  fresh an entry is.
+  most devices is 75 minutes, and are then removed; "Last seen" in the
+  details pane shows how fresh an entry is.
 - Only the `local.` domain is browsed (no wide-area DNS-SD).
 
 ## Layout
